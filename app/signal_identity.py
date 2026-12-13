@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException
 from app.config import Settings, load_settings
 from app.kafka_consumer import KafkaRequestConsumer, deserialize_json
 from app.kafka_publisher import KafkaResponsePublisher
-from app.signal_answer import AnswerUnavailable, answer_payload, canonical_uuid, generate_preview_answer
+from app.signal_answer import AnswerUnavailable, answer_payload, canonical_uuid, generate_signal_answer
 
 PRINCIPAL = re.compile(r"google:[A-Za-z0-9_-]{1,128}")
 MODEL = "qwen3:14b"
@@ -75,7 +75,7 @@ def trusted_request(message: object, now: datetime, channel: IdentityChannel) ->
     if route["operation"] == "identity.resolve":
         if payload != {"release_channel": channel.name}:
             return None
-    elif channel.name != "preview" or answer_payload(payload) is None:
+    elif answer_payload(payload, channel.name) is None:
         return None
     try:
         parsed_id = UUID(request_id)
@@ -187,9 +187,9 @@ async def lifespan(app: FastAPI):
     stop = threading.Event()
     assigned = threading.Event()
     generate = None
-    if channel.name == "preview" and os.getenv("SIGNAL_PREVIEW_ANSWER_ENABLED") == "true":
+    if os.getenv("SIGNAL_ANSWER_ENABLED") == "true":
         def generate(request_id, payload, expires_at):
-            return generate_preview_answer(database_url, request_id, payload, expires_at)
+            return generate_signal_answer(database_url, request_id, payload, expires_at)
     thread = threading.Thread(
         target=receive,
         args=(consumer, publisher, lambda principal: lookup_user_id(database_url, principal), channel, stop, assigned, generate),

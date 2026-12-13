@@ -1,4 +1,4 @@
-"""Preview answer generation and user-owned OpenWebUI chat persistence."""
+"""Signal answer generation and user-owned OpenWebUI chat persistence."""
 
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ def canonical_uuid(value: object) -> bool:
         return False
 
 
-def answer_payload(payload: object) -> dict | None:
+def answer_payload(payload: object, release_channel: str) -> dict | None:
     expected = {"release_channel", "workspace_id", "project_id", "openwebui_user_id", "question", "prompt", "citations"}
-    if not isinstance(payload, dict) or set(payload) != expected or payload["release_channel"] != "preview":
+    if not isinstance(payload, dict) or set(payload) != expected or payload["release_channel"] != release_channel:
         return None
     if not all(canonical_uuid(payload[key]) for key in ("workspace_id", "project_id", "openwebui_user_id")):
         return None
@@ -51,8 +51,8 @@ def answer_payload(payload: object) -> dict | None:
 
 
 def workspace_lock(cursor, workspace_id: str) -> None:
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("signal-preview:" + workspace_id,))
-    cursor.execute("SELECT 1 FROM openwebui.signal_preview_closed_workspaces WHERE workspace_id = %s", (workspace_id,))
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("signal-answer:" + workspace_id,))
+    cursor.execute("SELECT 1 FROM openwebui.signal_closed_workspaces WHERE workspace_id = %s", (workspace_id,))
     if cursor.fetchone():
         raise AnswerUnavailable("workspace_closed")
 
@@ -63,8 +63,8 @@ def saved_answer(cursor, request_id: str, payload: dict) -> dict | None:
            WHERE id = %s AND user_id = %s AND archived = false
              AND variables->>'kind' = 'research-answer'
              AND variables->>'workspace_id' = %s AND variables->>'project_id' = %s
-             AND variables->>'question_id' = %s""",
-        (request_id, payload["openwebui_user_id"], payload["workspace_id"], payload["project_id"], request_id),
+             AND variables->>'question_id' = %s AND variables->>'release_channel' = %s""",
+        (request_id, payload["openwebui_user_id"], payload["workspace_id"], payload["project_id"], request_id, payload["release_channel"]),
     )
     row = cursor.fetchone()
     if not row:
@@ -145,6 +145,7 @@ def persist_chat(cursor, request_id: str, payload: dict, text: str) -> None:
     }
     variables = {
         "kind": "research-answer", "workspace_id": payload["workspace_id"], "project_id": payload["project_id"],
+        "release_channel": payload["release_channel"],
         "question_id": request_id, "question_text": payload["question"], "model_ref": MODEL,
         "confidence": 0.8 if payload["citations"] else 0.2, "citations": payload["citations"],
     }
@@ -157,7 +158,7 @@ def persist_chat(cursor, request_id: str, payload: dict, text: str) -> None:
     )
 
 
-def generate_preview_answer(database_url: str, request_id: str, payload: dict, expires_at: datetime) -> dict:
+def generate_signal_answer(database_url: str, request_id: str, payload: dict, expires_at: datetime) -> dict:
     with psycopg.connect(database_url, connect_timeout=5, options="-c statement_timeout=6000") as connection:
         with connection.cursor() as cursor:
             workspace_lock(cursor, payload["workspace_id"])
