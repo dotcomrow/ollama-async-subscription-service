@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from kafka import KafkaConsumer
@@ -9,17 +10,21 @@ from kafka.structs import OffsetAndMetadata, TopicPartition
 from app.config import Settings
 
 
+def deserialize_json(value: bytes | None) -> Any:
+    return json.loads(value.decode("utf-8")) if value is not None else None
+
+
 class KafkaRequestConsumer:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, *, value_deserializer: Callable[[bytes | None], Any] = deserialize_json
+    ) -> None:
         consumer_config: dict[str, Any] = {
             "bootstrap_servers": settings.kafka_bootstrap_servers,
             "client_id": f"{settings.worker_id}-consumer",
             "group_id": settings.kafka_request_consumer_group,
             "enable_auto_commit": False,
             "auto_offset_reset": settings.kafka_auto_offset_reset,
-            "value_deserializer": lambda value: json.loads(value.decode("utf-8"))
-            if value is not None
-            else None,
+            "value_deserializer": value_deserializer,
             "key_deserializer": lambda value: value.decode("utf-8")
             if value is not None
             else None,
@@ -49,6 +54,9 @@ class KafkaRequestConsumer:
         for batch in batches.values():
             records.extend(batch)
         return records
+
+    def has_assignment(self) -> bool:
+        return bool(self._consumer.assignment())
 
     def commit_message(self, message: Any) -> None:
         topic_partition = TopicPartition(message.topic, message.partition)

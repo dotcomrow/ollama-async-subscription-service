@@ -22,6 +22,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
 
+      - name: Set up receiver test Python
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: "3.12"
+
+      - name: Test Signal identity handling
+        run: |
+          python3 -m venv .test-venv
+          .test-venv/bin/pip install -r requirements.txt
+          .test-venv/bin/python -m unittest discover -v
+          rm -rf .test-venv
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a
 
