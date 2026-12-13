@@ -11,6 +11,20 @@ Stateless async worker for Hasura + Kafka + Open WebUI/Ollama.
 
 This service does not write to, read from, or require a database.
 
+## Signal preview OpenWebUI identity receiver
+
+Run the separate `app.signal_identity:app` entrypoint inside the OpenWebUI
+service boundary. It uses the existing Kafka envelopes and resolves an existing
+Google-linked OpenWebUI account with the configured Signal model grant. Results
+contain an account ID and a status. The receiver uses read-only database
+transactions and publishes each result before committing its Kafka offset.
+
+Use the dedicated `signal.preview.openwebui.identity.requests.v1`
+and `signal.preview.openwebui.identity.responses.v1` topics, with
+consumer group `signal-preview-openwebui-identity-v1`. Grant request write
+access only to the trusted Signal producer after it has verified the preview
+user and workspace. Production chat handling uses the existing chat entrypoint.
+
 ## API
 
 - `GET /healthz`
