@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Test Signal preview identity handling
+      - name: Test Signal identity handling
         run: |
           python3 -m venv .test-venv
           .test-venv/bin/pip install -r requirements.txt
