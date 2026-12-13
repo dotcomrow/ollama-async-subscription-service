@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 from unittest import TestCase
 
 from app.signal_identity import identity_channel, identity_reply, validate_kafka_binding
@@ -98,3 +99,33 @@ class SignalIdentityTest(TestCase):
         for invalid in ("", "development", "unknown"):
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 identity_channel(invalid)
+
+    def test_only_preview_generates_for_the_resolved_account(self):
+        preview, production = CHANNELS
+        user_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        input_data = {
+            "release_channel": "preview",
+            "workspace_id": "11111111-2222-4333-8444-555555555555",
+            "project_id": "00000000-1111-4222-8333-444444444444",
+            "openwebui_user_id": user_id,
+            "question": "How long is the trial?",
+            "prompt": "Answer from the numbered evidence.",
+            "citations": [],
+        }
+        message = self.request(preview)
+        message["route"]["operation"] = "answer.generate"
+        message["payload"] = input_data
+        message["metadata"] = {"workspace_id": input_data["workspace_id"]}
+        generate = Mock(return_value={"result": "fixture answer"})
+        reply = identity_reply(message, lambda _: user_id, self.now, preview, generate)
+        self.assertEqual(reply["status"], "succeeded")
+        self.assertEqual(reply["metadata"]["workspace_id"], input_data["workspace_id"])
+        generate.assert_called_once()
+
+        wrong_owner = identity_reply(message, lambda _: "different-owner", self.now, preview, generate)
+        self.assertEqual(wrong_owner["error_payload"], {"code": "identity_unavailable"})
+        prod_message = self.request(production)
+        prod_message["route"]["operation"] = "answer.generate"
+        prod_message["payload"] = {**input_data, "release_channel": "production"}
+        self.assertIsNone(identity_reply(prod_message, self.reject_lookup, self.now, production, generate))
+        generate.assert_called_once()
