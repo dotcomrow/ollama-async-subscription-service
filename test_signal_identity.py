@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 from unittest import TestCase
 
 from app.signal_identity import identity_channel, identity_reply, validate_kafka_binding
@@ -98,3 +99,31 @@ class SignalIdentityTest(TestCase):
         for invalid in ("", "development", "unknown"):
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 identity_channel(invalid)
+
+    def test_each_channel_generates_for_its_resolved_account_only(self):
+        user_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        for channel, other in (CHANNELS, CHANNELS[::-1]):
+            with self.subTest(channel=channel.name):
+                payload = {
+                    "release_channel": channel.name,
+                    "workspace_id": "11111111-2222-4333-8444-555555555555",
+                    "project_id": "00000000-1111-4222-8333-444444444444",
+                    "openwebui_user_id": user_id,
+                    "question": "How long is the trial?",
+                    "prompt": "Answer from the numbered evidence.",
+                    "citations": [],
+                }
+                message = self.request(channel)
+                message["route"]["operation"] = "answer.generate"
+                message["payload"] = payload
+                message["metadata"] = {"workspace_id": payload["workspace_id"]}
+                generate = Mock(return_value={"result": "fixture answer"})
+                reply = identity_reply(message, lambda _: user_id, self.now, channel, generate)
+                self.assertEqual(reply["status"], "succeeded")
+                self.assertEqual(reply["metadata"]["workspace_id"], payload["workspace_id"])
+                wrong_owner = identity_reply(message, lambda _: "different-owner", self.now, channel, generate)
+                self.assertEqual(wrong_owner["error_payload"], {"code": "identity_unavailable"})
+                wrong_channel = {**message, "payload": {**payload, "release_channel": other.name}}
+                self.assertIsNone(identity_reply(wrong_channel, self.reject_lookup, self.now, channel, generate))
+                self.assertIsNone(identity_reply(message, self.reject_lookup, self.now, other, generate))
+                generate.assert_called_once()

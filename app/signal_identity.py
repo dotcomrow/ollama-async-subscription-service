@@ -12,12 +12,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import httpx
 import psycopg
 from fastapi import FastAPI, HTTPException
 
 from app.config import Settings, load_settings
 from app.kafka_consumer import KafkaRequestConsumer, deserialize_json
 from app.kafka_publisher import KafkaResponsePublisher
+from app.signal_answer import AnswerUnavailable, answer_payload, canonical_uuid, generate_signal_answer
 
 PRINCIPAL = re.compile(r"google:[A-Za-z0-9_-]{1,128}")
 MODEL = "qwen3:14b"
@@ -56,7 +58,11 @@ def trusted_request(message: object, now: datetime, channel: IdentityChannel) ->
     """The deployment restricts writes on this topic to the trusted Signal producer."""
     if not isinstance(message, dict) or message.get("spec_version") != "async.request.v1":
         return None
-    if message.get("route") != {"handler": channel.handler, "operation": "identity.resolve"}:
+    route = message.get("route")
+    if route not in (
+        {"handler": channel.handler, "operation": "identity.resolve"},
+        {"handler": channel.handler, "operation": "answer.generate"},
+    ):
         return None
     request_id = message.get("request_id")
     principal = message.get("client_id")
@@ -66,7 +72,10 @@ def trusted_request(message: object, now: datetime, channel: IdentityChannel) ->
         return None
     if not isinstance(options, dict) or options.get("reply_topic") != channel.response_topic:
         return None
-    if payload != {"release_channel": channel.name}:
+    if route["operation"] == "identity.resolve":
+        if payload != {"release_channel": channel.name}:
+            return None
+    elif answer_payload(payload, channel.name) is None:
         return None
     try:
         parsed_id = UUID(request_id)
@@ -104,11 +113,14 @@ def lookup_user_id(database_url: str, principal: str) -> str | None:
     return rows[0][0] if len(rows) == 1 else None
 
 
-def identity_reply(message: object, lookup, now: datetime, channel: IdentityChannel) -> dict | None:
+def identity_reply(message: object, lookup, now: datetime, channel: IdentityChannel, generate=None) -> dict | None:
     request = trusted_request(message, now, channel)
     if request is None:
         return None
     request_id, principal, expiry = request
+    operation = message["route"]["operation"]
+    if operation == "answer.generate" and generate is None:
+        return None
     user_id = lookup(principal)
     reply = {
         "request_id": request_id,
@@ -116,11 +128,22 @@ def identity_reply(message: object, lookup, now: datetime, channel: IdentityChan
         "status": "succeeded" if user_id else "failed",
         "completed_at": now.isoformat(),
         "expires_at": expiry,
-        "metadata": {"handler": channel.handler, "operation": "identity.resolve", "release_channel": channel.name},
+        "metadata": {"handler": channel.handler, "operation": operation, "release_channel": channel.name},
     }
-    if user_id:
+    context = message.get("metadata")
+    if isinstance(context, dict) and canonical_uuid(context.get("workspace_id")):
+        reply["metadata"]["workspace_id"] = context["workspace_id"]
+    if operation == "answer.generate" and user_id == message["payload"]["openwebui_user_id"]:
+        try:
+            reply["response_payload"] = generate(request_id, message["payload"], datetime.fromisoformat(expiry))
+        except (AnswerUnavailable, httpx.HTTPError, psycopg.Error, KeyError, ValueError, TypeError):
+            reply["status"] = "failed"
+            reply["error_payload"] = {"code": "answer_unavailable"}
+        reply["completed_at"] = datetime.now(UTC).isoformat()
+    elif operation == "identity.resolve" and user_id:
         reply["response_payload"] = {"openwebui_user_id": user_id}
     else:
+        reply["status"] = "failed"
         reply["error_payload"] = {"code": "identity_unavailable"}
     return reply
 
@@ -133,7 +156,7 @@ def deserialize_request(value: bytes | None) -> object:
 
 
 def receive(
-    consumer, publisher, lookup, channel: IdentityChannel, stop: threading.Event, assigned: threading.Event
+    consumer, publisher, lookup, channel: IdentityChannel, stop: threading.Event, assigned: threading.Event, generate=None
 ) -> None:
     try:
         while not stop.is_set():
@@ -143,7 +166,7 @@ def receive(
             else:
                 assigned.clear()
             for message in messages:
-                reply = identity_reply(message.value, lookup, datetime.now(UTC), channel)
+                reply = identity_reply(message.value, lookup, datetime.now(UTC), channel, generate)
                 if reply is not None:
                     publisher.publish(reply["request_id"], reply)
                 consumer.commit_message(message)
@@ -163,9 +186,13 @@ async def lifespan(app: FastAPI):
     publisher = KafkaResponsePublisher(settings)
     stop = threading.Event()
     assigned = threading.Event()
+    generate = None
+    if os.getenv("SIGNAL_ANSWER_ENABLED") == "true":
+        def generate(request_id, payload, expires_at):
+            return generate_signal_answer(database_url, request_id, payload, expires_at)
     thread = threading.Thread(
         target=receive,
-        args=(consumer, publisher, lambda principal: lookup_user_id(database_url, principal), channel, stop, assigned),
+        args=(consumer, publisher, lambda principal: lookup_user_id(database_url, principal), channel, stop, assigned, generate),
         daemon=True,
     )
     app.state.worker = thread
@@ -175,7 +202,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop.set()
-        thread.join(20)
+        thread.join(145 if generate else 20)
         consumer.close()
         publisher.close()
 
