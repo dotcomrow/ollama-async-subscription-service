@@ -141,3 +141,9 @@ Published to topic `graphql.async.responses.v1` (configurable via `ASYNC_RESPONS
   "expires_at": "2026-03-08T22:14:00Z"
 }
 ```
+
+## License
+
+Original work in this repository is licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+Third-party materials and files with separate license notices retain their own terms.
